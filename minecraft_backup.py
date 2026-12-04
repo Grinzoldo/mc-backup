@@ -1,31 +1,25 @@
 # -*- coding: utf-8 -*-
 """
-Minecraft Server Backup Tool (Windows, tkinter)
-- SFTP for downloading the world folder
+Minecraft Server Backup Tool (Windows, tkinter) - LOCAL SERVER VERSION
+- Copies the world folder(s) directly from the server folder on this PC
 - RCON (built-in, no extra package needed) for server commands
 - English / Deutsch switchable live
-Requires: Python 3.8+ and `pip install paramiko`
+No extra packages required (pure Python standard library).
 """
 
 import datetime
 import json
 import os
 import queue
+import shutil
 import socket
-import stat
 import struct
+import sys
 import threading
 import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
-
-try:
-    import paramiko
-except ImportError:
-    paramiko = None
-
-import sys
 
 # When packaged as .exe (PyInstaller), keep the config next to the .exe
 _BASE = sys.executable if getattr(sys, "frozen", False) else __file__
@@ -39,16 +33,13 @@ TR = {
     "en": {
         "title": "Minecraft Server Backup",
         "language": "Language:",
-        "sftp_frame": "SFTP (download)",
+        "server_frame": "Server (on this PC)",
         "rcon_frame": "RCON (server commands)",
         "target_frame": "Backup location",
         "control_frame": "Backup",
         "log_frame": "Status log",
-        "host": "Host:",
-        "port": "Port:",
-        "user": "Username:",
-        "password": "Password:",
-        "world": "World folder name:",
+        "server_dir": "Server folder:",
+        "worlds": "World folder(s):",
         "rcon_host": "RCON host:",
         "rcon_port": "RCON port:",
         "rcon_password": "RCON password:",
@@ -72,16 +63,15 @@ TR = {
         "log_rcon_connect": "Connecting to RCON {host}:{port} ...",
         "log_rcon_ok": "RCON connected.",
         "log_rcon_cmd": "RCON command sent: {cmd}",
-        "log_sftp_connect": "Connecting to SFTP {host}:{port} ...",
-        "log_sftp_ok": "SFTP connected.",
-        "log_download": "Downloading '{src}' to '{dst}' ...",
-        "log_progress": "  ... {n} files downloaded",
-        "log_file_error": "  ERROR downloading {path}: {err}",
-        "log_download_done": "Download finished: {n} files, {err} errors.",
+        "log_copy": "Copying '{src}' to '{dst}' ...",
+        "log_progress": "  ... {n} files copied",
+        "log_file_error": "  ERROR copying {path}: {err}",
+        "log_copy_done": "Copy finished: {n} files, {err} errors.",
         "log_save_on_ok": "Auto-save re-enabled (save-on).",
         "log_save_on_fail": "WARNING: could not send save-on! Run /save-on manually in the server console!",
         "log_done": "Backup completed successfully.",
         "log_failed": "Backup FAILED: {err}",
+        "log_rcon_hint": "Hint: the server must be running and RCON must be enabled in server.properties.",
         "log_warning_sent": "Chat warning sent: {msg}",
         "log_warning_fail": "Could not send chat warning: {err}",
         "log_timer_started": "Auto timer started. Next backup in 2 hours.",
@@ -89,24 +79,22 @@ TR = {
         "log_cfg_saved": "Settings saved.",
         "log_busy": "A backup is already running.",
         "log_missing": "Please fill in all fields first (missing: {fields}).",
-        "log_world_missing": "World folder '{w}' not found on the server.",
-        "log_countdown_wait": "Next automatic backup in 2 hours.",
-        "err_paramiko": "The package 'paramiko' is missing.\nOpen a command prompt and run:\n\npip install paramiko",
+        "log_world_missing": "World folder '{w}' not found in the server folder (skipped).",
+        "log_no_world": "No world folder found - please check the server folder and world names.",
+        "log_bad_target": "The target folder must not be inside the server folder.",
         "rcon_auth_fail": "RCON authentication failed (wrong password?)",
+        "quit_ask": "Backup is running. Quit anyway?",
     },
     "de": {
         "title": "Minecraft Server Backup",
         "language": "Sprache:",
-        "sftp_frame": "SFTP (Download)",
+        "server_frame": "Server (auf diesem PC)",
         "rcon_frame": "RCON (Server-Befehle)",
         "target_frame": "Speicherort",
         "control_frame": "Backup",
         "log_frame": "Status-Log",
-        "host": "Host:",
-        "port": "Port:",
-        "user": "Benutzername:",
-        "password": "Passwort:",
-        "world": "Name des Welt-Ordners:",
+        "server_dir": "Server-Ordner:",
+        "worlds": "Welt-Ordner:",
         "rcon_host": "RCON-Host:",
         "rcon_port": "RCON-Port:",
         "rcon_password": "RCON-Passwort:",
@@ -130,16 +118,15 @@ TR = {
         "log_rcon_connect": "Verbinde mit RCON {host}:{port} ...",
         "log_rcon_ok": "RCON verbunden.",
         "log_rcon_cmd": "RCON-Befehl gesendet: {cmd}",
-        "log_sftp_connect": "Verbinde mit SFTP {host}:{port} ...",
-        "log_sftp_ok": "SFTP verbunden.",
-        "log_download": "Lade '{src}' herunter nach '{dst}' ...",
-        "log_progress": "  ... {n} Dateien heruntergeladen",
-        "log_file_error": "  FEHLER beim Download von {path}: {err}",
-        "log_download_done": "Download beendet: {n} Dateien, {err} Fehler.",
+        "log_copy": "Kopiere '{src}' nach '{dst}' ...",
+        "log_progress": "  ... {n} Dateien kopiert",
+        "log_file_error": "  FEHLER beim Kopieren von {path}: {err}",
+        "log_copy_done": "Kopieren beendet: {n} Dateien, {err} Fehler.",
         "log_save_on_ok": "Automatisches Speichern wieder aktiv (save-on).",
         "log_save_on_fail": "WARNUNG: save-on konnte nicht gesendet werden! Bitte /save-on manuell in der Server-Konsole ausführen!",
         "log_done": "Backup erfolgreich abgeschlossen.",
         "log_failed": "Backup FEHLGESCHLAGEN: {err}",
+        "log_rcon_hint": "Hinweis: Der Server muss laufen und RCON muss in der server.properties aktiviert sein.",
         "log_warning_sent": "Chat-Warnung gesendet: {msg}",
         "log_warning_fail": "Chat-Warnung konnte nicht gesendet werden: {err}",
         "log_timer_started": "Auto-Timer gestartet. Nächstes Backup in 2 Stunden.",
@@ -147,10 +134,11 @@ TR = {
         "log_cfg_saved": "Einstellungen gespeichert.",
         "log_busy": "Es läuft bereits ein Backup.",
         "log_missing": "Bitte zuerst alle Felder ausfüllen (fehlt: {fields}).",
-        "log_world_missing": "Welt-Ordner '{w}' wurde auf dem Server nicht gefunden.",
-        "log_countdown_wait": "Nächstes automatisches Backup in 2 Stunden.",
-        "err_paramiko": "Das Paket 'paramiko' fehlt.\nÖffne die Eingabeaufforderung und gib ein:\n\npip install paramiko",
+        "log_world_missing": "Welt-Ordner '{w}' wurde im Server-Ordner nicht gefunden (übersprungen).",
+        "log_no_world": "Kein Welt-Ordner gefunden - bitte Server-Ordner und Weltnamen prüfen.",
+        "log_bad_target": "Der Zielordner darf nicht innerhalb des Server-Ordners liegen.",
         "rcon_auth_fail": "RCON-Anmeldung fehlgeschlagen (falsches Passwort?)",
+        "quit_ask": "Backup läuft. Trotzdem beenden?",
     },
 }
 
@@ -165,7 +153,7 @@ class RconError(Exception):
 
 
 class RconClient:
-    def __init__(self, host, port, password, timeout=10):
+    def __init__(self, host, port, password, timeout=60):
         self.host, self.port, self.password, self.timeout = host, int(port), password, timeout
         self.sock = None
         self.req_id = 0
@@ -183,6 +171,7 @@ class RconClient:
         self._send(3, self.password)  # 3 = login
         rid, _, _ = self._recv()
         if rid == -1:
+            self.close()
             raise RconError("AUTH")
 
     def close(self):
@@ -223,8 +212,7 @@ class RconClient:
 # Main application
 # --------------------------------------------------------------------------
 class BackupApp:
-    FIELDS = ["sftp_host", "sftp_port", "sftp_user", "sftp_pass", "world",
-              "rcon_host", "rcon_port", "rcon_pass", "target"]
+    FIELDS = ["server_dir", "worlds", "rcon_host", "rcon_port", "rcon_pass", "target"]
 
     def __init__(self, root):
         self.root = root
@@ -312,21 +300,22 @@ class BackupApp:
             ttk.Entry(parent, textvariable=make_var(var_key, default), width=width,
                       show="*" if secret else "").grid(row=row, column=1, sticky="we", **pad)
 
-        # SFTP
-        sftp = self.reg(ttk.LabelFrame(main, padding=6), "sftp_frame")
-        sftp.pack(fill="x", pady=4)
-        sftp.columnconfigure(1, weight=1)
-        add_row(sftp, 0, "host", "sftp_host")
-        add_row(sftp, 1, "port", "sftp_port", "22")
-        add_row(sftp, 2, "user", "sftp_user")
-        add_row(sftp, 3, "password", "sftp_pass", secret=True)
-        add_row(sftp, 4, "world", "world", "world")
+        # Server (local folders)
+        srv = self.reg(ttk.LabelFrame(main, padding=6), "server_frame")
+        srv.pack(fill="x", pady=4)
+        srv.columnconfigure(1, weight=1)
+        self.reg(ttk.Label(srv), "server_dir").grid(row=0, column=0, sticky="w", **pad)
+        ttk.Entry(srv, textvariable=make_var("server_dir")).grid(row=0, column=1, sticky="we", **pad)
+        self.reg(ttk.Button(srv, command=self.browse_server), "browse").grid(row=0, column=2, **pad)
+        self.reg(ttk.Label(srv), "worlds").grid(row=1, column=0, sticky="w", **pad)
+        ttk.Entry(srv, textvariable=make_var("worlds", "world, world_nether, world_the_end")
+                  ).grid(row=1, column=1, columnspan=2, sticky="we", **pad)
 
         # RCON
         rcon = self.reg(ttk.LabelFrame(main, padding=6), "rcon_frame")
         rcon.pack(fill="x", pady=4)
         rcon.columnconfigure(1, weight=1)
-        add_row(rcon, 0, "rcon_host", "rcon_host")
+        add_row(rcon, 0, "rcon_host", "rcon_host", "127.0.0.1")
         add_row(rcon, 1, "rcon_port", "rcon_port", "25575")
         add_row(rcon, 2, "rcon_password", "rcon_pass", secret=True)
 
@@ -336,7 +325,7 @@ class BackupApp:
         tgt.columnconfigure(1, weight=1)
         self.reg(ttk.Label(tgt), "target").grid(row=0, column=0, sticky="w", **pad)
         ttk.Entry(tgt, textvariable=make_var("target")).grid(row=0, column=1, sticky="we", **pad)
-        self.reg(ttk.Button(tgt, command=self.browse), "browse").grid(row=0, column=2, **pad)
+        self.reg(ttk.Button(tgt, command=self.browse_target), "browse").grid(row=0, column=2, **pad)
 
         # control
         ctl = self.reg(ttk.LabelFrame(main, padding=6), "control_frame")
@@ -357,7 +346,12 @@ class BackupApp:
         self.log_box = scrolledtext.ScrolledText(logf, height=14, width=80, state="disabled", wrap="word")
         self.log_box.pack(fill="both", expand=True)
 
-    def browse(self):
+    def browse_server(self):
+        folder = filedialog.askdirectory()
+        if folder:
+            self.vars["server_dir"].set(os.path.normpath(folder))
+
+    def browse_target(self):
         folder = filedialog.askdirectory()
         if folder:
             self.vars["target"].set(os.path.normpath(folder))
@@ -465,8 +459,7 @@ class BackupApp:
             self.log(self.t("log_busy"))
             return
         cfg = self.get_cfg()
-        missing = [k for k in ("sftp_host", "sftp_port", "sftp_user", "sftp_pass", "world",
-                               "rcon_host", "rcon_port", "rcon_pass", "target") if not cfg[k]]
+        missing = [k for k in self.FIELDS if not cfg[k]]
         if missing:
             self.log(self.t("log_missing", fields=", ".join(missing)))
             if auto:
@@ -481,6 +474,12 @@ class BackupApp:
         save_off_sent = False
         success = False
         try:
+            # Safety: the target must not be inside the server folder
+            srv = os.path.normcase(os.path.abspath(cfg["server_dir"]))
+            tgt = os.path.normcase(os.path.abspath(cfg["target"]))
+            if tgt == srv or tgt.startswith(srv + os.sep):
+                raise RuntimeError(self.t("log_bad_target"))
+
             # 1) RCON: announce + save
             client = self.rcon_open(cfg)
             try:
@@ -492,50 +491,46 @@ class BackupApp:
             finally:
                 client.close()
 
-            # 2) SFTP download
+            # 2) copy the world folder(s)
             stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
             dest_root = os.path.join(cfg["target"], f"Backup_{stamp}")
-            dest = os.path.join(dest_root, os.path.basename(cfg["world"].rstrip("/")) or "world")
-            os.makedirs(dest, exist_ok=True)
+            os.makedirs(dest_root, exist_ok=True)
 
-            self.log(self.t("log_sftp_connect", host=cfg["sftp_host"], port=cfg["sftp_port"]))
-            transport = paramiko.Transport((cfg["sftp_host"], int(cfg["sftp_port"])))
-            try:
-                transport.connect(username=cfg["sftp_user"], password=cfg["sftp_pass"])
-                sftp = paramiko.SFTPClient.from_transport(transport)
-                self.log(self.t("log_sftp_ok"))
-                try:
-                    sftp.stat(cfg["world"])
-                except IOError:
-                    raise RuntimeError(self.t("log_world_missing", w=cfg["world"]))
+            counter = {"files": 0, "errors": 0}
+            found = 0
+            for name in [w.strip() for w in cfg["worlds"].split(",") if w.strip()]:
+                src = os.path.join(cfg["server_dir"], name)
+                if not os.path.isdir(src):
+                    self.log(self.t("log_world_missing", w=name))
+                    continue
+                found += 1
+                dst = os.path.join(dest_root, name)
+                self.log(self.t("log_copy", src=src, dst=dst))
+                self.copy_tree(src, dst, counter)
 
-                self.log(self.t("log_download", src=cfg["world"], dst=dest))
-                counter = {"files": 0, "errors": 0}
-                self.download_dir(sftp, cfg["world"].rstrip("/"), dest, counter)
-                self.log(self.t("log_download_done", n=counter["files"], err=counter["errors"]))
-                success = counter["errors"] == 0
-                sftp.close()
-            finally:
-                transport.close()
+            if found == 0:
+                raise RuntimeError(self.t("log_no_world"))
 
+            self.log(self.t("log_copy_done", n=counter["files"], err=counter["errors"]))
+            success = counter["errors"] == 0
             if not success:
-                raise RuntimeError(self.t("log_download_done", n=counter["files"], err=counter["errors"]))
+                raise RuntimeError(self.t("log_copy_done", n=counter["files"], err=counter["errors"]))
 
         except Exception as e:
             self.log(self.t("log_failed", err=str(e)))
+            if not save_off_sent:
+                self.log(self.t("log_rcon_hint"))
         finally:
             # 3) ALWAYS try to re-enable saving, even after errors
             if save_off_sent:
                 self.finish_rcon(cfg, success)
-            elif success:
-                pass
             if success:
                 self.log(self.t("log_done"))
             self.reset_timer()
             self.backup_running = False
 
     def finish_rcon(self, cfg, success):
-        for attempt in range(3):
+        for _ in range(3):
             try:
                 client = self.rcon_open(cfg)
                 try:
@@ -551,27 +546,29 @@ class BackupApp:
                 time.sleep(3)
         self.log(self.t("log_save_on_fail"))
 
-    def download_dir(self, sftp, remote, local, counter):
-        os.makedirs(local, exist_ok=True)
-        for entry in sftp.listdir_attr(remote):
-            r_path = remote + "/" + entry.filename
-            l_path = os.path.join(local, entry.filename)
-            if stat.S_ISDIR(entry.st_mode):
-                self.download_dir(sftp, r_path, l_path, counter)
-            else:
+    def copy_tree(self, src, dst, counter):
+        for root, _dirs, files in os.walk(src):
+            rel = os.path.relpath(root, src)
+            target_dir = dst if rel == "." else os.path.join(dst, rel)
+            os.makedirs(target_dir, exist_ok=True)
+            for fname in files:
+                if fname == "session.lock":  # locked by the running server, not needed
+                    continue
+                s = os.path.join(root, fname)
+                d = os.path.join(target_dir, fname)
                 try:
-                    sftp.get(r_path, l_path)
+                    shutil.copyfile(s, d)
                     counter["files"] += 1
                     if counter["files"] % 100 == 0:
                         self.log(self.t("log_progress", n=counter["files"]))
                 except Exception as e:
                     counter["errors"] += 1
-                    self.log(self.t("log_file_error", path=r_path, err=str(e)))
+                    self.log(self.t("log_file_error", path=s, err=str(e)))
 
     # ---------------- shutdown ----------------
     def on_close(self):
         if self.backup_running:
-            if not messagebox.askyesno(self.t("title"), "Backup is running. Quit anyway?\nBackup läuft. Trotzdem beenden?"):
+            if not messagebox.askyesno(self.t("title"), self.t("quit_ask")):
                 return
         self.save_config(quiet=True)
         self.root.destroy()
@@ -579,16 +576,8 @@ class BackupApp:
 
 def main():
     root = tk.Tk()
-    if paramiko is None:
-        lang = "de"
-        try:
-            lang = json.load(open(CONFIG_FILE, encoding="utf-8")).get("language", "en")
-        except Exception:
-            lang = "en"
-        messagebox.showerror("Minecraft Backup", TR.get(lang, TR["en"])["err_paramiko"])
-        return
     BackupApp(root)
-    root.minsize(640, 700)
+    root.minsize(640, 620)
     root.mainloop()
 
 
