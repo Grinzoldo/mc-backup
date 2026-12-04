@@ -23,7 +23,11 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 # When packaged as .exe (PyInstaller), keep the config next to the .exe
 _BASE = sys.executable if getattr(sys, "frozen", False) else __file__
-CONFIG_FILE = Path(_BASE).with_name("backup_config.json")
+# Settings live in %APPDATA%\MinecraftBackup so they survive no matter where the .exe is started from
+_APPDATA = os.environ.get("APPDATA")
+CONFIG_DIR = Path(_APPDATA) / "MinecraftBackup" if _APPDATA else Path(_BASE).parent
+CONFIG_FILE = CONFIG_DIR / "backup_config.json"
+OLD_CONFIG_FILE = Path(_BASE).with_name("backup_config.json")  # older versions
 BACKUP_INTERVAL = 2 * 60 * 60  # 2 hours in seconds
 
 # --------------------------------------------------------------------------
@@ -46,6 +50,7 @@ TR = {
         "target": "Target folder:",
         "browse": "Browse...",
         "save_settings": "Save settings",
+        "autostart_timer": "Start the 2 h timer automatically when the program opens",
         "start_now": "Start Backup Now",
         "timer_start": "Start auto timer (2 h)",
         "timer_stop": "Stop auto timer",
@@ -101,6 +106,7 @@ TR = {
         "target": "Zielordner:",
         "browse": "Durchsuchen...",
         "save_settings": "Einstellungen speichern",
+        "autostart_timer": "2-Std.-Timer beim Öffnen des Programms automatisch starten",
         "start_now": "Backup jetzt starten",
         "timer_start": "Auto-Timer starten (2 Std.)",
         "timer_stop": "Auto-Timer stoppen",
@@ -230,8 +236,13 @@ class BackupApp:
         self.warned5 = False
 
         self.vars = {}
+        self._save_job = None
+        self.auto_var = tk.BooleanVar(value=bool(self.cfg.get("autostart_timer", False)))
         self.build_ui()
         self.apply_language()
+        self.auto_var.trace_add("write", self.schedule_save)
+        if self.auto_var.get():
+            self.root.after(500, self.toggle_timer)  # start the 2 h timer on launch
 
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.after(100, self.poll_log)
@@ -239,16 +250,27 @@ class BackupApp:
 
     # ---------------- config ----------------
     def load_config(self):
-        try:
-            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, ValueError):
-            return {}
+        for path in (CONFIG_FILE, OLD_CONFIG_FILE):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except (OSError, ValueError):
+                continue
+        return {}
+
+    def schedule_save(self, *_args):
+        """Save shortly after the last change, so nothing is lost on shutdown."""
+        if self._save_job is not None:
+            self.root.after_cancel(self._save_job)
+        self._save_job = self.root.after(800, lambda: self.save_config(quiet=True))
 
     def save_config(self, quiet=False):
+        self._save_job = None
         data = {k: self.vars[k].get() for k in self.FIELDS}
         data["language"] = self.lang
+        data["autostart_timer"] = bool(self.auto_var.get())
         try:
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
             if not quiet:
@@ -293,6 +315,7 @@ class BackupApp:
 
         def make_var(key, default=""):
             self.vars[key] = tk.StringVar(value=str(self.cfg.get(key, default)))
+            self.vars[key].trace_add("write", self.schedule_save)  # auto-save on every change
             return self.vars[key]
 
         def add_row(parent, row, label_key, var_key, default="", secret=False, width=30):
@@ -339,6 +362,7 @@ class BackupApp:
         self.timer_btn = ttk.Button(btns, command=self.toggle_timer)
         self.timer_btn.pack(side="left", padx=4)
         self.reg(ttk.Button(btns, command=lambda: self.save_config()), "save_settings").pack(side="left", padx=4)
+        self.reg(ttk.Checkbutton(ctl, variable=self.auto_var), "autostart_timer").pack(pady=(6, 0))
 
         # log
         logf = self.reg(ttk.LabelFrame(main, padding=6), "log_frame")
