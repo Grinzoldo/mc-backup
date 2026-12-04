@@ -16,7 +16,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install paramiko pyinstaller
+        run: pip install pyinstaller
 
       - name: Build EXE
         run: pyinstaller --onefile --windowed --name MinecraftBackup minecraft_backup.py
